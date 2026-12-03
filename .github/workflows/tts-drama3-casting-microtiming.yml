@@ -1,0 +1,61 @@
+name: Drama 3 extended casting phoneme audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-drama3-casting-microtiming.yml']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Source run containing release-validation reports
+        default: '47055654042'
+        type: string
+      artifact:
+        description: Source bundle artifact name
+        default: creator-extended-24-voice-auditions
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest discover -s scripts -p test_interword_timing.py
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id || '47055654042' }}
+          name: ${{ inputs.artifact || 'creator-extended-24-voice-auditions' }}
+          path: collection
+      - run: python scripts/audit_interword_timing.py prepare collection corpus output
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: aligner
+          create-args: >-
+            python=3.11 montreal-forced-aligner=3.3.7 numpy pysoundfile praatio
+          init-shell: bash
+          cache-environment: true
+      - name: Align verified words and phones
+        shell: bash -el {0}
+        run: |
+          mfa version
+          mfa model download acoustic english_us_arpa
+          mfa model download dictionary english_us_arpa
+          mfa align corpus english_us_arpa english_us_arpa aligned --clean --num_jobs 2
+      - name: Measure 5 ms energy and phone-level timing
+        shell: bash -el {0}
+        run: python scripts/audit_interword_timing.py report aligned output
+      - name: Report
+        if: always()
+        run: |
+          if test -f output/microtiming.md; then cat output/microtiming.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: creator-extended-phoneme-timing
+          path: |
+            output/
+            aligned/
+          retention-days: 30
