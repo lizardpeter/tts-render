@@ -1,0 +1,13 @@
+# Hugging Face sampling parity investigation
+
+## Evidence
+
+Official Space README (current): https://huggingface.co/spaces/fishaudio/Drama-3/blob/main/README.md — sampling defaults temperature 1, top-p 0.9, uncapped top-k; official release FP8 experts and BF16 weights. Historical pinned README: https://huggingface.co/spaces/fishaudio/Drama-3/blob/a3e529d3b490d03dcab837b46334e4ff70f696f8/README.md — reports 40 takes per setting on H200, 11 runaway silent takes at top-k 30 (22% WER), zero uncapped (0.5% WER). Related upstream issue https://github.com/sgl-project/sglang-omni/issues/2823 and cookbook https://sgl-project.github.io/sglang-omni/cookbook/fishaudio_drama3.html document the same sensitivity. These are external measurements, not our own reproduced results.
+
+Pinned C++ runtime docs/models/drama3.md and src/families/drama3/sampler.cpp use request top-k for both the primary semantic draw and codebook draws; a repeated semantic token triggers a second draw using separately embedded repetition settings. All previous local tests used top-k 30 or 15. The official HF Space drama3_engine.py uses request sampling for initial semantic and residual codebook draws and separate repetition settings for redraw, so set the request top-k to 4097, encompassing the semantic IDs and EOS and all smaller codebooks, to match the Space's uncapped configuration. Do not alter repetition behavior until this matched experiment is measured. Keep top-p 0.9 and temperature 1.0. The Space uses the official release checkpoint and GPU, not our Q8 CPU GGUF; this is sampling parity, not full numerical parity.
+
+## Experiments
+
+Five Q8 runs with the exact existing Creator-01 reference artifact from run 47019420154: original script seed 124 at uncapped top-k, exact same script and seed cap-30 control, uncapped seed 927, uncapped unseen script, uncapped voice-design no-reference control. Same pinned runtime, model revision, single chunk, 25-second cap, and EOS trace. Do not claim a passing signal gate equals natural prosody. Independently verify transcript and obtain listening approval. If uncapped tests pass repeatedly while matched cap-30 fails, promote uncapped sampling in our narration entrypoint; retain stock preset for reproducibility. If not, compare semantic distributions and official GPU/CPU implementations, including newer epsilon/repetition sampling (SGLang reference sampling documentation) and exact prompt/codebook handling.
+
+No forced EOS, no silence removal. The user reports that the Hugging Face demo sounds naturally paced; prioritize reproducing its configuration instead of continuing to narrow sampling.
