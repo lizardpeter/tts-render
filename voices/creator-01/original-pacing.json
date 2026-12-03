@@ -1,0 +1,208 @@
+{
+  "chunks": [
+    {
+      "index": 0,
+      "start_sample": 0,
+      "text_bytes": 297,
+      "prompt_rows": 84,
+      "frames": 223,
+      "ended": true,
+      "stopped": false,
+      "start_seconds": 0.0
+    },
+    {
+      "index": 1,
+      "start_sample": 456704,
+      "text_bytes": 57,
+      "prompt_rows": 332,
+      "frames": 861,
+      "ended": false,
+      "stopped": false,
+      "start_seconds": 10.356099773242631
+    }
+  ],
+  "windows": [
+    {
+      "chunk": 0,
+      "first_frame": 0,
+      "frames": 4,
+      "samples": 8192,
+      "expected": 8192
+    },
+    {
+      "chunk": 0,
+      "first_frame": 4,
+      "frames": 8,
+      "samples": 16384,
+      "expected": 16384
+    },
+    {
+      "chunk": 0,
+      "first_frame": 12,
+      "frames": 16,
+      "samples": 32768,
+      "expected": 32768
+    },
+    {
+      "chunk": 0,
+      "first_frame": 28,
+      "frames": 32,
+      "samples": 65536,
+      "expected": 65536
+    },
+    {
+      "chunk": 0,
+      "first_frame": 60,
+      "frames": 64,
+      "samples": 131072,
+      "expected": 131072
+    },
+    {
+      "chunk": 0,
+      "first_frame": 124,
+      "frames": 99,
+      "samples": 202752,
+      "expected": 202752
+    },
+    {
+      "chunk": 1,
+      "first_frame": 0,
+      "frames": 4,
+      "samples": 8192,
+      "expected": 8192
+    },
+    {
+      "chunk": 1,
+      "first_frame": 4,
+      "frames": 8,
+      "samples": 16384,
+      "expected": 16384
+    },
+    {
+      "chunk": 1,
+      "first_frame": 12,
+      "frames": 16,
+      "samples": 32768,
+      "expected": 32768
+    },
+    {
+      "chunk": 1,
+      "first_frame": 28,
+      "frames": 32,
+      "samples": 65536,
+      "expected": 65536
+    },
+    {
+      "chunk": 1,
+      "first_frame": 60,
+      "frames": 64,
+      "samples": 131072,
+      "expected": 131072
+    },
+    {
+      "chunk": 1,
+      "first_frame": 124,
+      "frames": 128,
+      "samples": 262144,
+      "expected": 262144
+    },
+    {
+      "chunk": 1,
+      "first_frame": 252,
+      "frames": 128,
+      "samples": 262144,
+      "expected": 262144
+    },
+    {
+      "chunk": 1,
+      "first_frame": 380,
+      "frames": 128,
+      "samples": 262144,
+      "expected": 262144
+    },
+    {
+      "chunk": 1,
+      "first_frame": 508,
+      "frames": 128,
+      "samples": 262144,
+      "expected": 262144
+    },
+    {
+      "chunk": 1,
+      "first_frame": 636,
+      "frames": 128,
+      "samples": 262144,
+      "expected": 262144
+    },
+    {
+      "chunk": 1,
+      "first_frame": 764,
+      "frames": 97,
+      "samples": 198656,
+      "expected": 198656
+    }
+  ],
+  "termination": "forced_limit",
+  "sample_count_matches": true,
+  "emitted_samples": 2220032,
+  "audio": {
+    "raw": {
+      "sample_rate": 44100,
+      "samples": 2220032,
+      "seconds": 50.340861678004536,
+      "quiet_threshold_dbfs": -49.89464822841664,
+      "gaps": [
+        {
+          "start_seconds": 4.6,
+          "end_seconds": 5.52,
+          "seconds": 0.92,
+          "kind": "internal"
+        },
+        {
+          "start_seconds": 10.14,
+          "end_seconds": 10.42,
+          "seconds": 0.28,
+          "kind": "internal",
+          "near_text_chunk_boundaries": [
+            1
+          ]
+        },
+        {
+          "start_seconds": 11.24,
+          "end_seconds": 50.34,
+          "seconds": 39.1,
+          "kind": "trailing"
+        }
+      ],
+      "longest_internal_quiet_seconds": 0.92
+    },
+    "mastered": {
+      "sample_rate": 48000,
+      "samples": 2416362,
+      "seconds": 50.340875,
+      "quiet_threshold_dbfs": -42.89890852131841,
+      "gaps": [
+        {
+          "start_seconds": 4.62,
+          "end_seconds": 5.52,
+          "seconds": 0.9,
+          "kind": "internal"
+        },
+        {
+          "start_seconds": 10.16,
+          "end_seconds": 10.42,
+          "seconds": 0.26,
+          "kind": "internal"
+        },
+        {
+          "start_seconds": 11.24,
+          "end_seconds": 50.34,
+          "seconds": 39.1,
+          "kind": "trailing"
+        }
+      ],
+      "longest_internal_quiet_seconds": 0.9
+    }
+  },
+  "warning": "Energy gaps are candidates for review, not proof of silence or transcript accuracy. No pauses removed."
+}
