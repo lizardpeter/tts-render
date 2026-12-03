@@ -1,0 +1,22 @@
+name: Creator-01 pacing preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/creator-01-preview.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install numpy soundfile
+      - run: python -m unittest discover -s scripts -p test_preview_tighten_pacing.py
+      - run: |
+          mkdir -p preview
+          python scripts/preview_tighten_pacing.py voices/creator-01/original-raw.wav preview/creator-01-preview.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creator-01-pacing-preview
+          path: preview/
