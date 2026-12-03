@@ -23,7 +23,10 @@ replace("    std::vector<std::string> chunks = split_text(r.text, chunk_bytes_, 
     const char * mode = std::getenv("SPEECH_DRAMA3_CHUNK_MODE");
     // Opt-in only for bounded single-speaker narration. Existing prompt/row
     // validation below still applies; never bypass the model context limit.
-    if (mode && std::strcmp(mode, "single") == 0) {
+    const bool single = mode && std::strcmp(mode, "single") == 0;
+    const bool automatic = !mode || std::strcmp(mode, "auto") == 0;
+    const bool short_untagged = r.text.size() <= 1024 && r.text.find("<|speaker:") == std::string::npos;
+    if (single || (automatic && short_untagged)) {
         if (r.text.size() > 1024 || r.text.find("<|speaker:") != std::string::npos)
             throw std::invalid_argument("single-chunk pacing experiment requires short untagged narration");
         chunks = {r.text};
