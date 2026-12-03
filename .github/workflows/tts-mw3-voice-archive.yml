@@ -1,0 +1,55 @@
+name: Combined MW3 voice audition archive
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-mw3-voice-archive.yml']
+  workflow_run:
+    workflows: ["Drama 3 Q8 natural male voice casting"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47013270027'
+          pattern: drama3-casting-*
+          path: collection/voice-auditions
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47012771285'
+          name: MW3-Q8-pacing-comparison
+          path: collection/runtime-comparison
+      - name: Index all recordings and indicate incomplete or defective takes
+        run: |
+          python - <<'PY'
+          import pathlib, json
+          root=pathlib.Path('collection')
+          expected=['natural-baritone','casual-creator','rich-resonant','young-adult','confident-storyteller','grounded-presenter']
+          found=[]
+          rows=['# MW3 Q8 voice collection','','Raw and mastered WAVs are preserved separately. A natural stop is not a guarantee of correct speech. Failed takes are retained for comparison.','','| Recording | Duration | Termination |','|---|---:|---|']
+          for p in sorted(root.rglob('diagnostics/pacing.json')):
+              d=json.loads(p.read_text())
+              rows.append(f"| {p.parent.parent.name} | {d['audio']['raw']['seconds']:.2f}s | {d['termination']} |")
+          for name in expected:
+              if list((root/'voice-auditions').glob('drama3-casting-'+name+'-*')):
+                  found.append(name)
+          missing=sorted(set(expected)-set(found))
+          rows+=['','Voice auditions present: '+str(len(found))+'/6.','Missing: '+(', '.join(missing) if missing else 'none')]
+          (root/'README.md').write_text('\n'.join(rows)+'\n')
+          (root/'archive-status.json').write_text(json.dumps({'auditions_present':found,'auditions_missing':missing,'complete':not missing},indent=2))
+          print('\n'.join(rows))
+          PY
+          cat collection/README.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MW3-Q8-all-voices-and-runtime-comparison
+          path: collection/
+          retention-days: 14
+          if-no-files-found: error
