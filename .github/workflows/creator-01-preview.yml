@@ -6,11 +6,22 @@ on:
     paths: ['.github/workflows/creator-01-preview.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   preview:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47018238490'
+          name: creator-01-preserved
+          path: archived
+      - run: |
+          mkdir -p voices/creator-01
+          cp archived/original-raw.wav voices/creator-01/original-raw.wav
+          python -c 'import hashlib,json,pathlib; p=pathlib.Path("voices/creator-01"); assert hashlib.sha256((p/"original-raw.wav").read_bytes()).hexdigest()==json.loads((p/"profile.json").read_text())["audio"]["raw"]["sha256"]'
       - run: pip install numpy soundfile
       - run: python -m unittest discover -s scripts -p test_preview_tighten_pacing.py
       - run: |
