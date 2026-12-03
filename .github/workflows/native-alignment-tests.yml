@@ -1,0 +1,13 @@
+name: Native alignment unit tests
+on:
+  push:
+    paths: ['scripts/native_alignment.py', 'scripts/test_native_alignment.py', '.github/workflows/native-alignment-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest discover -s scripts -p test_native_alignment.py
