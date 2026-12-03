@@ -7,7 +7,7 @@ on:
         required: true
         type: string
   workflow_run:
-    workflows: ["Creator-01 reference-conditioned pacing tests", "Creator-01 precision and cross-script prosody tests", "Creator-01 reference overlap and EOS audit", "Creator-01 alternate reference repair", "Creator-01 Hugging Face sampling parity", "Creator-01 split semantic and acoustic sampler"]
+    workflows: ["Creator-01 reference-conditioned pacing tests", "Creator-01 precision and cross-script prosody tests", "Creator-01 reference overlap and EOS audit", "Creator-01 alternate reference repair", "Creator-01 Hugging Face sampling parity", "Creator-01 split semantic and acoustic sampler", "Creator-01 combined repair and Fish reference sampler"]
     types: [completed]
 permissions:
   contents: read
