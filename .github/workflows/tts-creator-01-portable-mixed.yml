@@ -1,0 +1,346 @@
+name: Creator-01 portable mixed precision inference
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-creator-01-portable-mixed.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {name: deterministic-mw3-portable-a, engine: speech, repo: sakasegawa/drama-3-GGUF, file: Drama-35B-A3B-v3-Q8_0.gguf, direction: "reference-conditioned Creator-01", seed: 124, chunk_mode: auto, temperature: "1.0", top_k: 4097, top_p: "1.0", script: "Have you ever heard of these insane spots on Modern Warfare 3 maps? Today we’re going to be taking a look at the top five infected spots in MW3. Let’s jump into it. At number five we have Renaissance.", reference_mode: reference, sampler: reference, cpu_mode: portable}
+          - {name: deterministic-mw3-portable-b, engine: speech, repo: sakasegawa/drama-3-GGUF, file: Drama-35B-A3B-v3-Q8_0.gguf, direction: "reference-conditioned Creator-01", seed: 124, chunk_mode: auto, temperature: "1.0", top_k: 4097, top_p: "1.0", script: "Have you ever heard of these insane spots on Modern Warfare 3 maps? Today we’re going to be taking a look at the top five infected spots in MW3. Let’s jump into it. At number five we have Renaissance.", reference_mode: reference, sampler: reference, cpu_mode: portable}
+          - {name: deterministic-gaming-portable-a, engine: speech, repo: sakasegawa/drama-3-GGUF, file: Drama-35B-A3B-v3-Q8_0.gguf, direction: "reference-conditioned Creator-01", seed: 124, chunk_mode: auto, temperature: "1.0", top_k: 4097, top_p: "1.0", script: "The first thing you notice about this map is how open it feels. Take a look at the buildings on the left. There are a few places you can reach without even jumping.", reference_mode: reference, sampler: reference, cpu_mode: portable}
+          - {name: deterministic-gaming-portable-b, engine: speech, repo: sakasegawa/drama-3-GGUF, file: Drama-35B-A3B-v3-Q8_0.gguf, direction: "reference-conditioned Creator-01", seed: 124, chunk_mode: auto, temperature: "1.0", top_k: 4097, top_p: "1.0", script: "The first thing you notice about this map is how open it feels. Take a look at the buildings on the left. There are a few places you can reach without even jumping.", reference_mode: reference, sampler: reference, cpu_mode: portable}
+    env:
+      MODEL: ${{ matrix.name }}
+      ENGINE: ${{ matrix.engine }}
+      HF_REPO: ${{ matrix.repo }}
+      HF_FILE: ${{ matrix.file }}
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_XET: '0'
+      HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+      HF_XET_HIGH_PERFORMANCE: '0'
+      OMP_NUM_THREADS: '4'
+      SPEECH_NO_UPDATE_CHECK: '1'
+      SPEECH_FILE_BACKED_WEIGHTS: '1'
+      VOICE_DIRECTION: ${{ matrix.direction }}
+      VOICE_SEED: ${{ matrix.seed }}
+      SPEECH_DRAMA3_CHUNK_MODE: ${{ matrix.chunk_mode }}
+      SPEECH_DRAMA3_TRACE: '1'
+      TTS_TEMPERATURE: ${{ matrix.temperature }}
+      TTS_TOP_K: ${{ matrix.top_k }}
+      TTS_TOP_P: ${{ matrix.top_p }}
+      TTS_SCRIPT: ${{ matrix.script }}
+      TTS_REFERENCE_MODE: ${{ matrix.reference_mode }}
+      SPEECH_DRAMA3_TRACE_EOS: '1'
+      SPEECH_DRAMA3_SAMPLER: ${{ matrix.sampler }}
+      CPU_MODE: ${{ matrix.cpu_mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect and reclaim unused runner disk
+        run: |
+          set -euxo pipefail
+          mkdir -p output/raw output/mastered output/diagnostics weights
+          free -h > output/diagnostics/ram-before.txt
+          df -h > output/diagnostics/disk-before.txt
+          lscpu > output/diagnostics/cpu.txt
+          swapon --show > output/diagnostics/swap-before.txt
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          sudo docker image prune -af || true
+          df -h > output/diagnostics/disk-after-cleanup.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 libsndfile1-dev libcurl4-openssl-dev ffmpeg ninja-build time libsoxr-dev
+          python -m venv "$RUNNER_TEMP/drama-env"
+          echo "$RUNNER_TEMP/drama-env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/drama-env/bin/pip" install --upgrade huggingface_hub hf_xet soundfile
+      - name: Compile native CPU runtime
+        run: |
+          set -euxo pipefail
+          if [[ "$ENGINE" == audio ]]; then
+            git clone --depth 1 https://github.com/0xShug0/audio.cpp.git engine
+            git -C engine -c submodule.external/audio.cpp-server-frontends.url=https://github.com/0xShug0/audio.cpp-server-frontends.git submodule update --init --recursive --depth 1
+            (cd engine && bash scripts/build_linux.sh --deployment-build --backend cpu --model-set custom --models fish_drama3 --target audiocpp_cli)
+            grep -nE 'disk_experts|is_cpu|backend_is_cpu|mmap' engine/src/community_models/fish_drama3/{backbone,loader,session}.cpp > output/diagnostics/runtime-source.txt || true
+          else
+            git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/nyosegawa/speech.cpp.git engine
+            git -C engine fetch --depth 1 origin 24e54f47902a662d05799b608d5c817fedd78c34
+            git -C engine checkout --detach 24e54f47902a662d05799b608d5c817fedd78c34
+            git -C engine submodule update --init --recursive --depth 1
+            python - <<'PY'
+          from pathlib import Path
+          h=Path("engine/src/common/model-file.h")
+          c=Path("engine/src/common/model-file.cpp")
+          a=h.read_text()
+          b=c.read_text()
+          def replace_once(s,old,new):
+              assert s.count(old)==1, (old,s.count(old))
+              return s.replace(old,new,1)
+          a=replace_once(a,"#include <unordered_map>","#include <unordered_map>\n#include <unordered_set>")
+          a=replace_once(a,"void allocate(const std::function<ggml_backend_t(const std::string & name)> & place);","void allocate(const std::function<ggml_backend_t(const std::string & name)> & place, bool allow_mapping = false);")
+          a=replace_once(a,"    /** The buffers of the loaded tensors, one for each context of kept_. */","    // Mapping must outlive the backend buffers (reverse member destruction order).\n    std::shared_ptr<void> file_mapping_;\n    std::unordered_set<ggml_tensor *> mapped_weights_;\n    /** The buffers of the loaded tensors, one for each context of kept_. */")
+          b=replace_once(b,'#include "model-file.h"','#include "model-file.h"\n#include "ggml-cpu.h"\n#include <cstdlib>\n#if defined(__linux__)\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <unistd.h>\n#endif')
+          b=replace_once(b,"allocate([&](const std::string & name) { return !keep || keep(name) ? backend : nullptr; });","allocate([&](const std::string & name) { return !keep || keep(name) ? backend : nullptr; }, true);")
+          b=replace_once(b,"    allocate(place);","    allocate(place, true);")
+          b=replace_once(b,"void ModelFile::allocate(const std::function<ggml_backend_t(const std::string & name)> & place) {","void ModelFile::allocate(const std::function<ggml_backend_t(const std::string & name)> & place, bool allow_mapping) {")
+          old="        buffers_.emplace_back(ggml_backend_alloc_ctx_tensors(kept_[i].get(), backends[i]), ggml_backend_buffer_free);"
+          new=r'''#if defined(__linux__)
+                  const char * flag = std::getenv("SPEECH_FILE_BACKED_WEIGHTS");
+                  if (allow_mapping && flag && std::strcmp(flag, "1") == 0 && ggml_backend_is_cpu(backends[i])) {
+                      const size_t bytes = static_cast<size_t>(file_bytes());
+                      if (!file_mapping_) {
+                          const int fd = ::open(path_.c_str(), O_RDONLY);
+                          if (fd < 0) throw Error(Fault::Io, "cannot open mmap weights: " + path_);
+                          void * ptr = ::mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+                          ::close(fd);
+                          if (ptr == MAP_FAILED) throw Error(Fault::OutOfMemory, "cannot map weights: " + path_);
+                          file_mapping_ = std::shared_ptr<void>(ptr, [bytes](void * p) { ::munmap(p, bytes); });
+                      }
+                      buffers_.emplace_back(ggml_backend_cpu_buffer_from_ptr(file_mapping_.get(), bytes), ggml_backend_buffer_free);
+                      if (!buffers_.back()) throw Error(Fault::OutOfMemory, "cannot create mapped CPU buffer");
+                      auto * buffer = buffers_.back().get();
+                      ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+                      size_t mapped_bytes = 0;
+                      size_t mapped_count = 0;
+                      for (int64_t j = 0; j < n; ++j) {
+                          auto * t = ggml_get_tensor(kept_[i].get(), gguf_get_tensor_name(gguf_.get(), j));
+                          if (!t) continue;
+                          const uint64_t offset = gguf_get_data_offset(gguf_.get()) + gguf_get_tensor_offset(gguf_.get(), j);
+                          const size_t length = ggml_backend_buffer_get_alloc_size(buffer, t);
+                          if (offset > bytes || length > bytes - offset) throw Error(Fault::File, "mapped tensor outside GGUF");
+                          void * addr = static_cast<char *>(file_mapping_.get()) + offset;
+                          if (ggml_backend_tensor_alloc(buffer, t, addr) != GGML_STATUS_SUCCESS)
+                              throw Error(Fault::OutOfMemory, "cannot initialize mapped CPU tensor");
+                          mapped_weights_.insert(t);
+                          mapped_bytes += ggml_nbytes(t);
+                          ++mapped_count;
+                      }
+                      std::fprintf(stderr, "FILE_BACKED_WEIGHTS: %zu tensors, %zu tensor bytes, %zu mapped file bytes\n", mapped_count, mapped_bytes, bytes);
+                      continue;
+                  }
+          #endif
+                  buffers_.emplace_back(ggml_backend_alloc_ctx_tensors(kept_[i].get(), backends[i]), ggml_backend_buffer_free);'''
+          b=replace_once(b,old,new)
+          b=replace_once(b,"        ggml_tensor * t = it->second;\n        const size_t size = ggml_nbytes(t);","        ggml_tensor * t = it->second;\n        if (mapped_weights_.count(t)) continue;\n        const size_t size = ggml_nbytes(t);")
+          h.write_text(a)
+          c.write_text(b)
+          print("Applied opt-in Linux CPU file mapping; ordinary copies and GPU allocations unchanged.")
+          PY
+            python scripts/patch_drama3_pacing.py engine
+            python scripts/patch_drama3_eos_trace.py engine
+            python scripts/patch_drama3_split_sampler.py engine
+            python scripts/test_drama3_split_sampler.py engine
+            python scripts/patch_drama3_reference_sampler.py engine
+            python scripts/test_drama3_reference_sampler.py engine
+            python scripts/patch_drama3_token_trace.py engine
+            python scripts/patch_ggml_portable_q8.py engine
+            python scripts/patch_ggml_portable_mixed.py engine
+            python scripts/test_portable_q8_math.py
+            git -C engine diff > output/diagnostics/runtime.patch
+            cpu_flags=()
+            if [[ "$CPU_MODE" == portable ]]; then
+              cpu_flags=(-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX_VNNI=OFF -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_CPU_ALL_VARIANTS=OFF -DGGML_BLAS=OFF -DGGML_LLAMAFILE=OFF -DGGML_CPU_REPACK=OFF '-DCMAKE_C_FLAGS=-DCREATOR_PORTABLE_Q8 -fno-fast-math -ffp-contract=off' '-DCMAKE_CXX_FLAGS=-DCREATOR_PORTABLE_MIXED -fno-fast-math -ffp-contract=off')
+              echo 'portable Q8 and F32/F16/BF16/mixed dot kernels, fixed-order FP64 accumulation' | tee output/diagnostics/math-policy.txt
+            fi
+            cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release "${cpu_flags[@]}"
+            grep -E '^GGML_(NATIVE|AVX|FMA|F16C|BMI|CPU_ALL_VARIANTS|SSE)' engine/build/CMakeCache.txt > output/diagnostics/cpu-build-options.txt
+            lscpu | tee output/diagnostics/cpu.txt
+            git -C engine/ggml diff > output/diagnostics/ggml-portable-q8.patch
+            cmake --build engine/build --config Release -j 4
+          fi
+          git -C engine rev-parse HEAD > output/diagnostics/engine-revision.txt
+      - name: Measure disk requirement and fetch exact model
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          import os, json, shutil
+          from huggingface_hub import HfApi
+          api=HfApi()
+          info=api.model_info(os.environ["HF_REPO"], revision="9a01354d04ab6eb521bc9cdfc56ab6824c474af2", files_metadata=True)
+          file=next(x for x in info.siblings if x.rfilename==os.environ["HF_FILE"])
+          free=shutil.disk_usage("weights").free
+          data={"repo":info.id,"revision":info.sha,"file":file.rfilename,"bytes":file.size,"free_bytes":free}
+          with open("output/diagnostics/model.json","w") as f: json.dump(data,f,indent=2)
+          with open(os.environ["GITHUB_ENV"],"a") as f: f.write(f"MODEL_REV={info.sha}\nMODEL_BYTES={file.size}\n")
+          print(data)
+          assert free > file.size + 3*1024**3, "Insufficient physical disk for exact weights plus workspace"
+          PY
+          MODEL_REV=$(python -c 'import json; print(json.load(open("output/diagnostics/model.json"))["revision"])')
+          MODEL_BYTES=$(python -c 'import json; print(json.load(open("output/diagnostics/model.json"))["bytes"])')
+          python -c 'import hf_xet, huggingface_hub; print("huggingface_hub",huggingface_hub.__version__,"hf_xet imported")'
+          /usr/bin/time -v -o output/diagnostics/download.time.txt hf download "$HF_REPO" "$HF_FILE" --revision "$MODEL_REV" --local-dir weights
+          mv "weights/$HF_FILE" weights/model.gguf
+          test "$(stat -c %s weights/model.gguf)" = "$MODEL_BYTES"
+          df -h > output/diagnostics/disk-after-download.txt
+          sha256sum weights/model.gguf > output/diagnostics/model-sha256.txt
+          free -h > output/diagnostics/ram-after-download.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47028802918'
+          name: creator-01-conditioned-reference-epsilon-124-47028802918
+          path: known-take
+      - name: Reuse exact encoded voice from successful take
+        run: |
+          cp -a known-take/reference reference
+          test -s reference/creator-01.voice.gguf
+          test -s reference/reference.wav
+          test -s reference/transcript.txt
+          sha256sum reference/creator-01.voice.gguf reference/reference.wav reference/transcript.txt | tee output/diagnostics/reference-sha256.txt
+          rm -rf known-take
+      - name: Test bounded-memory inference and swap fallback
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Only use swap if space remains. Never remove existing runner swap.
+          enable_swap() {
+            local available target
+            available=$(df -B1 --output=avail weights | tail -1)
+            target=$((4*1024**3))
+            if ((target < 4*1024**3)); then target=$((4*1024**3)); fi
+            if ((available < target + 3*1024**3)); then
+              target=$((available - 3*1024**3))
+              echo "Reducing swap to available disk: $target bytes" | tee -a output/diagnostics/swap-status.txt
+            fi
+            if ((target < 1024**3)); then return 1; fi
+            sudo fallocate -l "$target" "$PWD/weights/runner.swap" &&
+            sudo chmod 600 "$PWD/weights/runner.swap" &&
+            sudo mkswap "$PWD/weights/runner.swap" &&
+            sudo swapon "$PWD/weights/runner.swap" || return 1
+            swapon --show | tee output/diagnostics/swap-active.txt
+          }
+          printf '%s\n' "$TTS_SCRIPT" > output/scripts.txt
+          printf '%s\n' "$VOICE_DIRECTION" > output/voice-direction.txt
+          printf '%s\n' "$VOICE_SEED" > output/seed.txt
+          mode=staged
+          if [[ "$ENGINE" == speech ]]; then
+            mode=cpu-default
+            # Allocate swap before any large resident CPU allocation can trigger OOM.
+            mode=file-mapped
+            enable_swap || echo "Small auxiliary swap unavailable; file-backed weights still enabled."
+          fi
+          mkdir -p output/reference
+          cp reference/reference.wav reference/transcript.txt reference/reference.json output/reference/
+          if [[ "$TTS_REFERENCE_MODE" == reference ]]; then
+            cp reference/creator-01.voice.gguf output/reference/creator-01.voice.gguf || exit 9
+            test -s output/reference/creator-01.voice.gguf || exit 9
+          fi
+          run_take() {
+            local mode="$1" id="$2" line="$3" seed="$4" wav="output/raw/$2.wav"
+            local -a cmd
+            if [[ "$ENGINE" == audio ]]; then
+              cmd=(engine/build/linux-cpu-release/bin/audiocpp_cli --family fish_drama3 --task tts --backend cpu --threads 4 --model weights/model.gguf --text "[$VOICE_DIRECTION] $line" --max-tokens 800 --seed "$seed" --session-option fish_drama3.context_length=2048 --out "$wav" --log)
+              if [[ "$mode" == staged ]]; then
+                cmd+=(--session-option moe_disk_experts=true --session-option moe_pin_experts=false --session-option moe_expert_cache_size=8 --session-option moe_cpu_expert_layers=0 --session-option moe_disk_expert_read_threads=4)
+              else
+                cmd+=(--session-option moe_disk_experts=false --session-option moe_cpu_expert_layers=0)
+              fi
+            else
+              if [[ "$TTS_REFERENCE_MODE" == none ]]; then
+                cmd=(engine/build/speech tts weights/model.gguf --device cpu --threads 4 --voice none --seed "$seed" --temperature "$TTS_TEMPERATURE" --top-k "$TTS_TOP_K" --top-p "$TTS_TOP_P" --max-seconds 25 -o "$wav" "[$VOICE_DIRECTION] $line")
+              else
+                cmd=(engine/build/speech tts weights/model.gguf --device cpu --threads 4 --add-voice "creator-01=output/reference/creator-01.voice.gguf" --voice creator-01 --seed "$seed" --temperature "$TTS_TEMPERATURE" --top-k "$TTS_TOP_K" --top-p "$TTS_TOP_P" --max-seconds 25 -o "$wav" "$line")
+              fi
+            fi
+            printf '%q ' "${cmd[@]}" > "output/diagnostics/$id-$mode.command.txt"
+            /usr/bin/time -v -o "output/diagnostics/$id-$mode.time.txt" timeout --kill-after=30s 120m "${cmd[@]}" 2>&1 | tee "output/diagnostics/$id-$mode.log"
+            local status=$?
+            echo "$status" | tee "output/diagnostics/$id-$mode.exit.txt"
+            cat "output/diagnostics/$id-$mode.time.txt" || true
+            if ((status != 0)); then rm -f "$wav"; return 1; fi
+            python - "$wav" <<'PY' || return 1
+          import sys, soundfile as sf, numpy as np
+          a,sr=sf.read(sys.argv[1])
+          assert a.size and np.isfinite(a).all() and np.max(np.abs(a)) > 0.0001 and sr==44100
+          assert len(a)/sr >= 1
+          print("Sample rate:",sr,"duration:",len(a)/sr,"peak:",float(np.max(np.abs(a))))
+          PY
+            ffprobe -v error -show_streams -show_format -of json "$wav" > "output/diagnostics/$id.json" || return 1
+            ffmpeg -nostdin -hide_banner -y -i "$wav" -af "highpass=f=80,equalizer=f=4000:t=q:w=1:g=2,acompressor=threshold=0.125:ratio=4:attack=10:release=100,loudnorm=I=-14:TP=-1:LRA=7" -ar 48000 -c:a pcm_s24le "output/mastered/$id.wav" > "output/diagnostics/$id.mastering.log" 2>&1
+          }
+          (while true; do date -Is; free -m; swapon --show; df -h weights; sleep 60; done) > >(tee output/diagnostics/memory-live.txt) 2>&1 &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          first=$(head -1 output/scripts.txt)
+          if ! run_take "$mode" mw3 "$first" "$VOICE_SEED"; then
+            if [[ "$mode" == staged || "$mode" == cpu-default ]]; then
+              enable_swap || exit 3
+              mode=swap-resident
+              run_take "$mode" mw3 "$first" "$VOICE_SEED" || exit 4
+            else
+              exit 4
+            fi
+          fi
+          echo "$mode" > output/diagnostics/successful-mode.txt
+          grep -q FILE_BACKED_WEIGHTS output/diagnostics/mw3-file-mapped.log || exit 5
+          echo "File-backed CPU loader verified in runtime log."
+          if grep -qi "reached --max-seconds" output/diagnostics/mw3-file-mapped.log; then
+            echo forced_limit > output/diagnostics/termination.txt
+            echo "::error::Generation hit the per-chunk duration limit; recording retained for diagnosis."
+            exit 6
+          fi
+          echo natural > output/diagnostics/termination.txt
+      - name: Audit pauses and sample continuity
+        if: always()
+        run: |
+          if [[ -f output/raw/mw3.wav ]]; then
+            python scripts/audit_drama3_pacing.py output
+            python scripts/analyze_drama3_eos.py output
+          fi
+      - name: Reject failed or excessively quiet narration
+        if: always()
+        run: |
+          if [[ -f output/diagnostics/pacing.json ]]; then
+            python scripts/narration_quality_gate.py output
+          else
+            echo "Missing verified audio diagnostics" >&2
+            exit 1
+          fi
+      - name: Publish actual WAVs and failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: creator-01-conditioned-${{ matrix.name }}-${{ github.run_id }}
+          path: output/
+          retention-days: 14
+          if-no-files-found: error
+
+  bundle:
+    needs: probe
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: creator-01-conditioned-*
+          path: collection
+        continue-on-error: true
+      - run: pip install faster-whisper==1.2.1 scipy soundfile numpy
+      - name: Compare deterministic prompt and generation traces
+        run: python scripts/compare_drama3_reproducibility.py collection --portable-only
+      - name: Validate exact scripts and word pacing
+        if: always()
+        run: python scripts/validate_creator_release.py collection --expected 4 --prefix creator-01-conditioned-deterministic-
+      - name: Publish complete results
+        if: always()
+        run: |
+          if [[ -f collection/release-report.md ]]; then
+            cat collection/release-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Validation did not produce a report; inspect failed jobs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: creator-01-portable-mixed-comparison
+          path: collection/
+          retention-days: 30

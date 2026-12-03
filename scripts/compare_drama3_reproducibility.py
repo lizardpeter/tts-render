@@ -2,6 +2,7 @@
 import sys,re,json,hashlib
 from pathlib import Path
 root=Path(sys.argv[1]); root.mkdir(exist_ok=True)
+portable_only="--portable-only" in sys.argv[2:]
 takes={}
 for d in sorted(root.glob("creator-01-conditioned-deterministic-*")):
     name=d.name.split("deterministic-",1)[1].rsplit("-",1)[0]
@@ -20,7 +21,9 @@ def diff(a,b):
     return min(len(a),len(b)) if len(a)!=len(b) else None
 pairs=[]
 for script in ("mw3","gaming"):
-    for a,b in ((script+"-portable-a",script+"-portable-b"),(script+"-portable-a",script+"-native")):
+    targets=[(script+"-portable-a",script+"-portable-b")]
+    if not portable_only: targets.append((script+"-portable-a",script+"-native"))
+    for a,b in targets:
         x,y=takes.get(a,{}),takes.get(b,{})
         if "codes" not in x or "codes" not in y:
             pairs.append({"a":a,"b":b,"status":"missing or invalid"});continue
@@ -28,7 +31,7 @@ for script in ("mw3","gaming"):
 report={"comparisons":pairs,"takes":{n:{k:v for k,v in t.items() if k not in ("codes","eos")} for n,t in takes.items()},"note":"FNV prompt hash is diagnostic; exact code rows and SHA256 voice/WAV hashes are independently compared. Fixed ISA does not guarantee cross-CPU floating point equality."}
 (root/"reproducibility.json").write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2))
-if len(takes)!=6 or any("codes" not in t for t in takes.values()):raise SystemExit("Incomplete trace matrix")
+if len(takes)!=(4 if portable_only else 6) or any("codes" not in t for t in takes.values()):raise SystemExit("Incomplete trace matrix")
 if len({t["voice_sha256"] for t in takes.values()})!=1:raise SystemExit("Reference was not identical")
 if any(p.get("same_prompt") is not True for p in pairs):raise SystemExit("Prompt mismatch")
 portable=[p for p in pairs if p["b"].endswith("-portable-b")]
