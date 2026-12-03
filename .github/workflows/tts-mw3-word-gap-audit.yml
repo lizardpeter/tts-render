@@ -1,0 +1,102 @@
+name: MW3 word-level pacing audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-mw3-word-gap-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  align:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47012771285'
+          pattern: drama3-pacing-*-single-*
+          path: takes
+      - name: Build CPU reference aligner
+        run: |
+          set -euxo pipefail
+          mkdir -p result
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1-dev libcurl4-openssl-dev libsoxr-dev ffmpeg ninja-build
+          git clone --depth 1 https://github.com/0xShug0/audio.cpp.git aligner
+          git -C aligner fetch --depth 1 origin c73a92c7e46070b6be35c7f06038bbb05a7cd0f5
+          git -C aligner checkout --detach c73a92c7e46070b6be35c7f06038bbb05a7cd0f5
+          git -C aligner -c submodule.external/audio.cpp-server-frontends.url=https://github.com/0xShug0/audio.cpp-server-frontends.git submodule update --init --recursive --depth 1
+          (cd aligner && bash scripts/build_linux.sh --deployment-build --backend cpu --model-set custom --models qwen3_forced_aligner --target audiocpp_cli)
+          git -C aligner rev-parse HEAD > result/aligner-revision.txt
+          python -m venv "$RUNNER_TEMP/align-env"
+          echo "$RUNNER_TEMP/align-env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/align-env/bin/pip" install huggingface_hub hf_xet soundfile numpy
+      - name: Download pinned alignment model
+        run: |
+          set -euxo pipefail
+          hf download audio-cpp/audio.cpp-gguf Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf --revision 96367c9cb9d7484206d629ba92a8745af03499c6 --local-dir align-weights
+          sha256sum align-weights/Qwen3-ForcedAligner-0.6B-GGUF/*.gguf > result/aligner-sha256.txt
+      - name: Align every completed recording and export editor metadata
+        run: |
+          set -euxo pipefail
+          cli=aligner/build/linux-cpu-release/bin/audiocpp_cli
+          model=align-weights/Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf
+          shopt -s nullglob
+          count=0
+          for d in takes/*; do
+            [[ -f "$d/raw/mw3.wav" ]] || continue
+            name=$(basename "$d")
+            mkdir -p "result/$name"
+            cp "$d/scripts.txt" "$d/voice-direction.txt" "result/$name/"
+            # Align the exact clean transcript; never send performance tags to the aligner.
+            "$cli" --task align --family qwen3_forced_aligner --model "$model" --backend cpu --threads 4 --audio "$d/raw/mw3.wav" --text "$(cat "$d/scripts.txt")" --language English --words-out "result/$name/words.native.json" 2>&1 | tee "result/$name/alignment.log"
+            python - "$d" "result/$name" <<'PY'
+          import json, sys, pathlib, soundfile as sf, re, math
+          src, out=map(pathlib.Path,sys.argv[1:])
+          raw=json.loads((out/'words.native.json').read_text())
+          words=raw if isinstance(raw,list) else raw['words']
+          audio=sf.info(src/'raw/mw3.wav')
+          sr=audio.samplerate
+          native_sr=raw.get('sample_rate',sr) if isinstance(raw,dict) else sr
+          spans=[]
+          prev=0
+          for w in words:
+              if 'start_sample' in w and 'end_sample' in w:
+                  start=round(w['start_sample']*sr/native_sr)
+                  end=round(w['end_sample']*sr/native_sr)
+              else:
+                  start=round(float(w.get('start_time',w.get('start')))*sr)
+                  end=round(float(w.get('end_time',w.get('end')))*sr)
+              if not (prev<=start<=end<=audio.frames):
+                  raise ValueError(f'Nonmonotonic or out-of-bounds word: {w}')
+              prev=end
+              spans.append({'text':w.get('word',w.get('text')),'start_sample':start,'end_sample':end,'start_seconds':start/sr,'end_seconds':end/sr})
+          assert spans and all(w['text'] for w in spans), 'No aligned words'
+          transcript=(src/'scripts.txt').read_text().strip()
+          def normalized(t): return re.sub(r'[^a-z0-9]+','',t.lower())
+          expected=normalized(transcript)
+          actual=normalized(' '.join(w['text'] for w in spans))
+          result={'schema_version':1,'alignment_method':'qwen3-forced-aligner-0.6b-q8','audio_file':'mw3.wav','sample_rate':sr,'duration_samples':audio.frames,'transcript':transcript,'voice_direction':(src/'voice-direction.txt').read_text().strip(),'transcript_coverage_matches':expected==actual,'words':spans,'warning':'Forced alignment assumes the transcript is actually spoken; independent ASR/listening is required to verify omissions and delivery.'}
+          gaps=[]
+          for left,right in zip(spans,spans[1:]):
+              gap=right['start_sample']-left['end_sample']
+              gaps.append({'after':left['text'],'before':right['text'],'gap_ms':1000*gap/sr})
+          result['interword_gaps']=gaps
+          result['gaps_at_least_80ms']=[g for g in gaps if g['gap_ms']>=80]
+          result['gap_warning']='Aligner timestamps are quantized estimates. Verify short gaps by listening and waveform inspection; do not treat every gap as an error.'
+          (out/'word-timing.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          assert expected==actual, 'Alignment token coverage does not match the source transcript'
+          PY
+            cp "$d/raw/mw3.wav" "result/$name/mw3.wav"
+            count=$((count+1))
+          done
+          test "$count" -gt 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MW3-word-gap-audit-${{ github.run_id }}
+          path: result/
+          if-no-files-found: warn
