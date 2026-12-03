@@ -6,6 +6,7 @@ from audit_interword_timing import quiet_intervals,stats
 def classify(quiet,words,phones,gaps,duration):
     rows=[]
     for a,b in quiet:
+        a,b=float(a),float(b)
         ms=(b-a)*1000
         if ms<49.9:continue
         overlap=lambda x,y:max(0.,min(b,y)-max(a,x))
@@ -21,7 +22,7 @@ def classify(quiet,words,phones,gaps,duration):
         rows.append({"start_s":a,"end_s":b,"quiet_ms":round(ms,1),"kind":kind,"aligned_word_overlap_ms":round(covered,1),
                      "nearest_boundary":{k:nearest[k] for k in ("after","before","kind","gap_ms")} if nearest else None,
                      "distance_to_boundary_ms":round(distance*1000,1) if nearest else None,"words":occupied,"phones":phonetic,
-                     "hidden_in_alignment":covered>=.5*ms})
+                     "hidden_in_alignment":bool(covered>=.5*ms)})
     return rows
 
 def main():
@@ -33,6 +34,7 @@ def main():
             paths=list(a.collection.rglob(name+"/raw/mw3.wav"))
             if len(paths)!=1:raise ValueError("missing or ambiguous raw waveform")
             quiet,threshold,duration=quiet_intervals(paths[0])
+            threshold,duration=float(threshold),float(duration)
             if abs(duration-r["duration_s"])>.001:raise ValueError("waveform duration mismatch")
             rows=classify(quiet,r["words"],r["phones"],r["all_boundaries"],duration)
             internal=[v for v in rows if v["kind"] not in ("leading","trailing")]
@@ -44,7 +46,7 @@ def main():
                            "long_internal_quiet":hard,"raw_signal_reject":bool(hard)}
         except Exception as e:errors[name]=str(e)
     result={"takes":results,"errors":errors,"note":"Review candidates include natural consonant closures and breaths. The 750 ms internal quiet rule mirrors the existing signal gate; do not treat shorter quiet runs as automatically unnatural. No audio modifications."}
-    (a.out/"hidden-quiet.json").write_text(json.dumps(result,indent=2))
+    (a.out/"hidden-quiet.json").write_text(json.dumps(result,indent=2,allow_nan=False))
     lines=["# Waveform quiet intervals independent of alignment gaps","","| Take | Short review candidates | Hidden in word spans | Long internal quiet | Maximum internal quiet (ms) |","|---|---:|---:|---:|---:|"]
     for name,r in results.items():lines.append(f"| {name} | {r['short_review_candidates']} | {len(r['hidden_candidates'])} | {len(r['long_internal_quiet'])} | {r['internal_quiet']['max_ms']} |")
     lines+=["",f"Analyzed {len(results)}/{len(data['takes'])}. Errors: {len(errors)}.",result["note"]]
