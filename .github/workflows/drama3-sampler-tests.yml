@@ -1,0 +1,20 @@
+name: Drama-3 sampler probability regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/patch_drama3_split_sampler.py', 'scripts/test_drama3_split_sampler.py', '.github/workflows/drama3-sampler-tests.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git init engine
+          git -C engine remote add origin https://github.com/nyosegawa/speech.cpp.git
+          git -C engine fetch --depth 1 origin 24e54f47902a662d05799b608d5c817fedd78c34
+          git -C engine checkout --detach FETCH_HEAD
+          python scripts/patch_drama3_split_sampler.py engine
+          python scripts/test_drama3_split_sampler.py engine
