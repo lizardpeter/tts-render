@@ -1,0 +1,7 @@
+# Deterministic CPU and fixed reference investigation
+
+Prior identical MW3 seed 124 runs 143988269610 and 143997269604 had prompt row count 319 and first selected semantic ID 248443, but first EOS logit rank/gap 421/7.440790 versus 406/7.274531. By frame 1 semantic IDs differed (248817 vs 250660). On the gaming script, first ranks also differed (142 vs 145) and second IDs diverged. This is evidence of an inference-side difference, not yet proof of CPU architecture as the cause. Independently regenerated voice GGUF codes could also contribute.
+
+New workflow reuses the exact successful encoded voice from artifact 15682408936 (run 47028802918), verifies identical SHA256 across jobs, logs a deterministic prompt hash and all semantic and residual codes. Native CPU compilation is compared with a fixed AVX2/FMA/F16C/SSE4.2/BMI2 build (GGML_NATIVE=OFF, AVX512 and AVX-VNNI disabled). Two independent fixed-ISA runs per script plus one native control. Identical codes and WAV file hashes required for the fixed-ISA repetitions to pass reproducibility, but cross-CPU identity is not promised. Audio is still evaluated independently with the existing unchanged signal and transcript gates. No waveform modifications.
+
+A separate snapshot job independently recognizes and estimates word boundaries for the six currently completed validation recordings, including the two pause failures. Retain all source audio. These diagnostics do not prove perceptual naturalness and must not be used to silently suppress real sentence pauses.
