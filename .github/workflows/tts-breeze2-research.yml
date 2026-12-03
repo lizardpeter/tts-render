@@ -1,0 +1,87 @@
+name: Breeze TTS 2 original BF16 research auditions
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-breeze2-research.yml','scripts/breeze2_cpu_audition.py','scripts/audit_breeze2.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: deep-creator
+            seed: 42
+            instruction: "A young adult American male gaming creator, naturally deep and resonant voice, confident and excited, conversational, crisp articulation, smooth connected speech, no exaggerated dramatic pauses."
+          - name: casual-creator
+            seed: 124
+            instruction: "An American male YouTube gaming commentator with a warm low-mid register, energetic and engaging, natural conversational pacing, smoothly connected words, relaxed confidence."
+          - name: energetic-baritone
+            seed: 927
+            instruction: "A deep-voiced American male creator with youthful energy, a charismatic and enthusiastic delivery, natural speech rhythm and clear diction, not a movie trailer voice."
+    env:
+      UPSTREAM_REV: a43d19e718b322e1cb3b2aa66f6d37d7945f4b21
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+      VOICE_DESCRIPTION: ${{ matrix.instruction }}
+      VOICE_SEED: ${{ matrix.seed }}
+      SCRIPT: "Have you ever heard of these insane spots on Modern Warfare 3 maps? Today we’re going to be taking a look at the top five infected spots in MW3. Let’s jump into it. At number five we have Renaissance."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare upstream CPU dependencies
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          git init upstream
+          git -C upstream remote add origin https://github.com/breezeblue-ai/breeze-tts.git
+          git -C upstream fetch --depth 1 origin "$UPSTREAM_REV"
+          git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream rev-parse HEAD > output/upstream-revision.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 ffmpeg time
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 torchaudio==2.9.1
+          python -m pip install -r upstream/requirements.txt hf_xet scipy faster-whisper==1.2.1
+          python -m pip freeze > output/dependencies.txt
+          lscpu > output/cpu.txt
+          free -h > output/memory.txt
+      - name: Download original model and record exact revision
+        run: |
+          python - <<'PY'
+          import json,shutil
+          from pathlib import Path
+          from huggingface_hub import HfApi,snapshot_download
+          repo="BreezeBlue/Breeze-TTS-2"
+          info=HfApi().model_info(repo,files_metadata=True)
+          files=[f for f in info.siblings if f.rfilename.endswith((".safetensors",".json",".txt",".model",".tiktoken")) or f.rfilename=="LICENSE"]
+          needed=sum(f.size or 0 for f in files)
+          assert shutil.disk_usage(".").free>needed+3*1024**3
+          snapshot_download(repo,revision=info.sha,local_dir="checkpoint",allow_patterns=[f.rfilename for f in files])
+          Path("output/model.json").write_text(json.dumps({"repo":repo,"revision":info.sha,"files":[{"name":f.rfilename,"size":f.size,"sha256":getattr(f.lfs,"sha256",None)} for f in files],"license":"BreezeBlue Research and Non-Commercial"},indent=2))
+          assert Path("checkpoint/audio_tokenizer").is_dir()
+          PY
+      - name: Generate untouched BF16 CPU audio
+        run: |
+          set -o pipefail
+          /usr/bin/time -v -o output/time.txt timeout --kill-after=30s 140m python -u scripts/breeze2_cpu_audition.py --upstream upstream --checkpoint checkpoint --out output --seed "$VOICE_SEED" --instruction "$VOICE_DESCRIPTION" --text "$SCRIPT" 2>&1 | tee output/inference.log
+      - name: Validate raw audio
+        if: always()
+        run: |
+          if test -f output/breeze.wav && test -f output/generation.json; then
+            python scripts/audit_breeze2.py output
+          else
+            echo "No completed audio generated."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: breeze2-research-${{ matrix.name }}
+          path: output/
+          retention-days: 30
