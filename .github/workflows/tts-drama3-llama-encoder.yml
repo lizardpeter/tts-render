@@ -1,0 +1,136 @@
+name: Drama 3 llama.cpp encoder-complete reference
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-drama3-llama-encoder.yml','scripts/prepare_drama3_projector.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [mw3]
+    env:
+      SCRIPT_ID: ${{ matrix.script }}
+      HF_REPO: ggml-org/drama-3-GGUF
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_XET_CHUNK_CACHE_SIZE_BYTES: '0'
+      LLAMA_REV: f727eab9afb29fbf6a8a0f1aed30c369a1949bbc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare disk and dependencies
+        run: |
+          set -euxo pipefail
+          mkdir -p output/raw output/diagnostics output/reference weights
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          sudo docker image prune -af || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libcurl4-openssl-dev libsndfile1 ffmpeg time
+          python -m venv "$RUNNER_TEMP/reference-env"
+          echo "$RUNNER_TEMP/reference-env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/reference-env/bin/pip" install huggingface_hub hf_xet numpy soundfile scipy faster-whisper==1.2.1
+      - name: Build unmodified upstream llama.cpp CPU runtime
+        run: |
+          set -euxo pipefail
+          git init llama
+          git -C llama remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama fetch --depth 1 origin "$LLAMA_REV"
+          git -C llama checkout --detach FETCH_HEAD
+          git -C llama rev-parse HEAD > output/diagnostics/llama-revision.txt
+          cmake -S llama -B llama/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DLLAMA_BUILD_TESTS=OFF
+          cmake --build llama/build --target llama-tts -j 4
+          llama/build/bin/llama-tts --help > output/diagnostics/llama-help.txt 2>&1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47042061764'
+          name: creator-01-portable-mixed-comparison
+          path: original
+      - name: Stage identical reference and baseline
+        run: |
+          python - <<'PY'
+          import json,os,hashlib,shutil
+          from pathlib import Path
+          root=Path("original")
+          ident=os.environ["SCRIPT_ID"]
+          p=next(root.glob("*"+ident+"-portable-b*/reference/reference.wav"))
+          d=p.parent.parent
+          out=Path("output")
+          for n in ("reference.wav","transcript.txt"):shutil.copyfile(p.parent/n,out/"reference"/n)
+          shutil.copyfile(d/"raw/mw3.wav",out/"raw/speech-cpp-baseline.wav")
+          shutil.copyfile(d/"scripts.txt",out/"script.txt")
+          (out/"diagnostics/reference-source.json").write_text(json.dumps({"original":str(d),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"source_run":47042061764},indent=2))
+          PY
+          rm -rf original
+      - name: Convert encoder-complete BF16 projector before downloading backbone
+        run: |
+          set -euxo pipefail
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0
+          pip install -r llama/requirements/requirements-convert_hf_to_gguf.txt
+          python scripts/prepare_drama3_projector.py checkpoint output/diagnostics
+          python llama/convert_hf_to_gguf.py checkpoint --mmproj --outtype bf16 --outfile weights/mmproj.gguf 2>&1 | tee output/diagnostics/projector-conversion.log
+          test -s weights/mmproj.gguf
+          PYTHONPATH=llama/gguf-py python - <<'PY'
+          from gguf import GGUFReader
+          r=GGUFReader('weights/mmproj.gguf')
+          f=r.fields['clip.has_audio_encoder']
+          assert bool(f.parts[f.data[0]][0]),'projector lacks encoder'
+          names=[t.name for t in r.tensors]
+          assert any(n.startswith('a.codec.') for n in names),'missing codec encoder tensors'
+          print('Verified audio encoder flag and codec tensors:',len(names))
+          PY
+          sha256sum weights/mmproj.gguf > output/diagnostics/projector-sha256.txt
+          rm -rf checkpoint
+          pip cache purge || true
+      - name: Resolve and download matching upstream Q8 backbone
+        run: |
+          python - <<'PY'
+          import json,os,shutil
+          from pathlib import Path
+          from huggingface_hub import HfApi,hf_hub_download
+          repo=os.environ["HF_REPO"]
+          info=HfApi().model_info(repo,files_metadata=True)
+          models=[x for x in info.siblings if "q8_0" in x.rfilename.lower() and x.rfilename.endswith(".gguf") and "mmproj" not in x.rfilename.lower()]
+          assert len(models)==1,[x.rfilename for x in models]
+          m=models[0]
+          marker=Path(hf_hub_download(repo,".src_sha",revision=info.sha)).read_text().strip()
+          expected=json.loads(Path("output/diagnostics/projector-source.json").read_text())["checkpoint_revision"]
+          assert "PRIMARY="+expected in marker,(marker,expected)
+          assert shutil.disk_usage("weights").free>m.size+2*1024**3
+          metadata={"repo":repo,"revision":info.sha,"checkpoint_revision":expected,"file":m.rfilename,"bytes":m.size,"sha256":getattr(m.lfs,"sha256",None)}
+          Path("output/diagnostics/model.json").write_text(json.dumps(metadata,indent=2))
+          import hashlib
+          file=Path(hf_hub_download(repo,m.rfilename,revision=info.sha,local_dir="weights"))
+          assert file.stat().st_size==m.size
+          if getattr(m.lfs,"sha256",None):
+              with file.open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==m.lfs.sha256
+          file.rename(Path("weights")/"model.gguf")
+          PY
+      - name: Generate with upstream runtime and same voice reference
+        run: |
+          set -euxo pipefail
+          # Default mmap is retained. No GPU, no timing edits, no sampling patches.
+          free -h | tee output/diagnostics/ram.txt
+          df -h | tee output/diagnostics/disk.txt
+          /usr/bin/time -v -o output/diagnostics/llama.time.txt timeout --kill-after=30s 120m llama/build/bin/llama-tts -m weights/model.gguf -mm weights/mmproj.gguf -ngl 0 -c 2048 -t 4 --seed 124 -n 540 --tts-speaker-file output/reference/reference.wav --tts-speaker-text "$(cat output/reference/transcript.txt)" -p "$(cat output/script.txt)" --output output/raw/llama-cpp.wav 2>&1 | tee output/diagnostics/llama.log
+      - name: Compare raw audio with independent ASR and quiet measurements
+        if: always()
+        run: |
+          if test -f output/raw/llama-cpp.wav; then
+            python scripts/compare_independent_drama3.py output
+            cat output/comparison.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Independent runtime did not produce audio." >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llama-drama3-encoder-${{ matrix.script }}-comparison
+          path: output/
+          retention-days: 30

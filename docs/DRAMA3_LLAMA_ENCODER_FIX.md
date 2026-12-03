@@ -1,0 +1,5 @@
+# Encoder failure and correction
+
+Both Q8 cloning runs (47148799854) compiled and loaded the model but terminated with "This model does not support audio input" followed by "failed to load speaker file". The public GGUF projector is decoder-only. The pinned upstream Drama3MmprojModel converter explicitly exports the speaker encoder; its filter selects audio_decoder* and the text embedding tensor.
+
+New workflow converts BF16 projector from the matching published backbone source checkpoint before downloading the 36.9 GB Q8 model. It downloads complete source shards selected by the converter filter, checks their hashes, reconstructs the local index for those shards, verifies required tensor presence, then checks the GGUF audio encoder flag and codec tensor names. It verifies the upstream backbone .src_sha marker matches the checkpoint. Context limited to 2048 to reduce allocation. No audio processing changes. Download, conversion and CPU memory feasibility remain to be verified; the original stock-voice test is independent. The new checkpoint is not identical to our existing speech.cpp model, so this is not proof of a runtime-only difference.
