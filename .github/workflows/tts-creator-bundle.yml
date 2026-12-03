@@ -1,0 +1,94 @@
+name: Bundle creator TTS recordings
+on:
+  workflow_run:
+    workflows: ["Creator voice TTS benchmark"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Creator benchmark run ID"
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SOURCE_RUN: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      - name: Download all model artifacts into separate folders
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id || inputs.run_id }}
+          pattern: creator-*-${{ github.event.workflow_run.id || inputs.run_id }}
+          path: collected
+          merge-multiple: false
+      - name: Organize recordings and document completeness
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pathlib, shutil, os, json, hashlib
+          source = pathlib.Path("collected")
+          out = pathlib.Path("bundle")
+          out.mkdir()
+          expected = ["drama3-small", "fish-s2-q8", "breeze-f16", "breeze-q8", "voxcpm2-orig", "voxcpm2-q8", "ming-05b-bf16", "reverb"]
+          styles = ["shorts", "gaming", "documentary", "commercial", "lifestyle"]
+          run = os.environ["SOURCE_RUN"]
+          summary = {"source_run": run, "models": {}}
+          for model in expected:
+              folder = source / f"creator-{model}-{run}"
+              entry = {"artifact_present": folder.is_dir(), "raw": 0, "mastered": 0, "missing": []}
+              for kind in ("raw", "mastered"):
+                  for style in styles:
+                      for take in range(1,4):
+                          name = f"{style}-take-{take}.wav"
+                          wav = folder / kind / name
+                          if not wav.is_file() or wav.stat().st_size == 0:
+                              entry["missing"].append(f"{kind}/{name}")
+                              continue
+                          dest = out / model / style / kind / f"take-{take}.wav"
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(wav, dest)
+                          entry[kind] += 1
+              if folder.is_dir():
+                  for item in folder.iterdir():
+                      if item.name in ("raw","mastered"):
+                          continue
+                      dest = out / model / "diagnostics" / item.name
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      if item.is_dir():
+                          shutil.copytree(item, dest, dirs_exist_ok=True)
+                      else:
+                          shutil.copy2(item, dest)
+              summary["models"][model] = entry
+          summary["raw_total"] = sum(x["raw"] for x in summary["models"].values())
+          summary["mastered_total"] = sum(x["mastered"] for x in summary["models"].values())
+          summary["complete"] = summary["raw_total"] == 120 and summary["mastered_total"] == 120
+          (out / "manifest.json").write_text(json.dumps(summary, indent=2) + "\n")
+          lines = ["# Creator TTS listening pack", "", f"Source run: https://github.com/lizardpeter/tts-render/actions/runs/{run}", "", "Each model/style has raw native-rate WAVs and mastered 48 kHz WAVs. Start with the mastered files for level-matched listening. Raw files retain the original model outputs.", "", f"Raw: {summary['raw_total']}/120; mastered: {summary['mastered_total']}/120.", "", "Any missing recordings are listed in manifest.json. Failed models are not silently substituted.", "", "Reverb uses a baseline preset rather than text-directed style. Fish models use emotion tags. The sample identities are not controlled across models."]
+          (out / "README.txt").write_text("\n".join(lines) + "\n")
+          with (out / "SHA256SUMS.txt").open("w") as f:
+              for p in sorted(out.rglob("*.wav")):
+                  f.write(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(out)}\n")
+          print(json.dumps(summary, indent=2))
+          assert summary["raw_total"] > 0, "No recordings were generated"
+          PY
+      - name: Publish one downloadable ZIP artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: creator-tts-all-models-${{ env.SOURCE_RUN }}
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify complete recording set
+        shell: bash
+        run: |
+          python -c 'import json; m=json.load(open("bundle/manifest.json")); assert m["complete"], "Incomplete source benchmark: see manifest in combined ZIP"'

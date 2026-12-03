@@ -1,0 +1,116 @@
+name: Validate Drama 3 mmap output
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_run:
+        description: Completed conventional Q4 benchmark run ID in this repository
+        required: true
+        type: string
+      mmap_run:
+        description: Completed mmap benchmark run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MMAP_RUN: ${{ github.event.workflow_run.id || inputs.mmap_run }}
+      BASELINE_RUN: ${{ inputs.baseline_run }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BASELINE_RUN }}
+          name: drama3-ladder-speech-q4-${{ env.BASELINE_RUN }}
+          path: baseline
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.MMAP_RUN }}
+          pattern: drama3-mmap-mmap-*-${{ env.MMAP_RUN }}
+          path: mapped
+        continue-on-error: true
+      - name: Validate native WAVs and compare Q4 control
+        run: |
+          set -eu
+          mkdir -p mapped report
+          python - <<'PY'
+          import pathlib, json, hashlib, math, wave, array, sys, re
+          def inspect(p):
+              with wave.open(str(p), 'rb') as w:
+                  n=w.getnframes()
+                  ch=w.getnchannels()
+                  sr=w.getframerate()
+                  width=w.getsampwidth()
+                  raw=w.readframes(n)
+              assert width==2 and len(raw)==n*ch*width and n>0 and sr==44100, (str(p),sr,width,n)
+              pcm=array.array('h')
+              pcm.frombytes(raw)
+              if sys.byteorder!='little': pcm.byteswap()
+              peak=max(abs(v) for v in pcm)
+              assert peak>3 and n/sr>=1
+              return {'frames':n,'channels':ch,'rate':sr,'seconds':n/sr,'peak':peak/32768,'pcm_sha256':hashlib.sha256(raw).hexdigest()},pcm
+          def txt(p):
+              return p.read_text().strip() if p.exists() else None
+          b=pathlib.Path('baseline')
+          reference, ref=inspect(b/'raw/shorts.wav')
+          baseline_revision=txt(b/'diagnostics/engine-revision.txt')
+          def metadata(d):
+              p=d/'model.json'
+              return json.loads(p.read_text()) if p.exists() else {}
+          def timing(d):
+              result={}
+              for p in d.glob('*.time.txt'):
+                  content=p.read_text(errors='replace')
+                  rss=re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)',content)
+                  major=re.search(r'Major \(requiring I/O\) page faults:\s*(\d+)',content)
+                  elapsed=re.search(r'Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*(.+)',content)
+                  result[p.name]={'peak_rss_kib':int(rss[1]) if rss else None,'major_page_faults':int(major[1]) if major else None,'elapsed':elapsed[1] if elapsed else None}
+              return result
+          baseline_model=metadata(b/'diagnostics')
+          report={'baseline':reference,'baseline_revision':baseline_revision,'baseline_model':baseline_model,'models':{}}
+          for folder in sorted(pathlib.Path('mapped').iterdir()):
+              if not folder.is_dir(): continue
+              d=folder/'diagnostics'
+              logs=list(d.glob('*.log'))
+              marker=any('FILE_BACKED_WEIGHTS:' in p.read_text(errors='replace') for p in logs)
+              item={'file_mapping_confirmed':marker,'revision':txt(d/'engine-revision.txt'),'mode':txt(d/'successful-mode.txt'),'audio':{}}
+              item['model']=metadata(d)
+              item['timing']=timing(d)
+              for p in (folder/'raw').glob('*.wav'):
+                  try:
+                      info, pcm=inspect(p)
+                      item['audio'][p.name]=info
+                      if 'q4-control' in folder.name and p.name=='shorts.wav':
+                          n=min(len(ref),len(pcm))
+                          error=sum((ref[i]-pcm[i])**2 for i in range(n))/max(1,n)
+                          power=sum(ref[i]**2 for i in range(n))/max(1,n)
+                          item['comparison']={'same_engine_revision':bool(baseline_revision) and baseline_revision==item['revision'],'same_model_revision':bool(baseline_model.get('revision')) and all(baseline_model.get(k)==item['model'].get(k) for k in ('repo','revision','file','bytes')),'same_length':len(ref)==len(pcm),'bit_identical_pcm':reference['pcm_sha256']==info['pcm_sha256'],'aligned_prefix_rms_error':math.sqrt(error)/32768,'aligned_prefix_snr_db':10*math.log10(power/error) if error>0 and power>0 else None}
+                  except Exception as e:
+                      item['audio'][p.name]={'validation_error':str(e)}
+              item['valid_mapped_wavs']=sum('pcm_sha256' in wav for wav in item['audio'].values()) if marker and item['mode']=='file-mapped' else 0
+              report['models'][folder.name]=item
+          report['q4_control_passed']=any('q4-control' in name and x['valid_mapped_wavs']>0 for name,x in report['models'].items())
+          p=pathlib.Path('report/validation.json')
+          p.write_text(json.dumps(report,indent=2))
+          print(p.read_text())
+          with open(__import__('os').environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## File-backed model validation\n\n')
+              for name,x in report['models'].items():
+                  f.write(f"- {name}: mmap marker {x['file_mapping_confirmed']}; {len(x['audio'])} candidate WAV(s)\n")
+                  if 'comparison' in x:
+                      f.write(f"  - Q4 comparison: {x['comparison']}\n")
+              f.write('\nDifferent engine revisions or runner CPU instruction sets can affect reproducibility; a non-identical waveform is not by itself evidence of corrupted weights.\n')
+          if not report['q4_control_passed']:
+              raise SystemExit('No verified file-mapped Q4 control WAV; see uploaded report.')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drama3-mmap-validation-${{ env.MMAP_RUN }}
+          path: report/
+          if-no-files-found: warn

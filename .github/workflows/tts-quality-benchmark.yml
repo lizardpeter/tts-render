@@ -1,0 +1,151 @@
+name: CPU TTS quality benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        model: [breeze-f16, breeze-q8, drama3-small, fish-s2-q8, ming-05b-bf16, reverb]
+    env:
+      MODEL: ${{ matrix.model }}
+      OMP_NUM_THREADS: '4'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Install dependencies and capture hardware
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          lscpu > output/cpu.txt
+          free -h > output/ram.txt
+          df -h > output/disk.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 libsndfile1-dev ffmpeg ninja-build time libcurl4-openssl-dev
+          python -m venv "$RUNNER_TEMP/tts-env"
+          echo "$RUNNER_TEMP/tts-env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/tts-env/bin/pip" install huggingface_hub soundfile
+      - name: Prepare CPU engine and weights
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p weights
+          case "$MODEL" in
+            breeze-*)
+              git clone --recurse-submodules --depth 1 https://github.com/HoppouAI/Breeze-TTS-2.cpp engine
+              git -C engine rev-parse HEAD > output/engine-revision.txt
+              cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release -DBREEZE_VULKAN=OFF
+              cmake --build engine/build --target breeze-cli -j 4
+              case "$MODEL" in
+                breeze-f16) file=breeze-tts-2-f16.gguf ;;
+                breeze-q8) file=breeze-tts-2-q8_0.gguf ;;
+              esac
+              hf download HoppouAI/Breeze-TTS-2.cpp "$file" --local-dir weights
+              mv "weights/$file" weights/model.gguf
+              ;;
+            reverb)
+              pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+              pip install reverb-tts
+              pip freeze > output/dependencies.txt
+              ;;
+            *)
+              case "$MODEL" in
+                drama3-small)
+                  family=fish_drama3
+                  repo=pentacoxian-dev/drama3-small-GGUF
+                  file=drama3-small-IQ3_XXS.gguf
+                  ;;
+                fish-s2-q8)
+                  family=fish_audio
+                  repo=audio-cpp/audio.cpp-gguf
+                  file=Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf
+                  ;;
+                ming-05b-bf16)
+                  family=ming3_tts
+                  repo=audio-cpp/Ming-3.0-TTS-0.5B-GGUF
+                  file=ming-3.0-tts-0.5b-bf16.gguf
+                  ;;
+              esac
+              git clone --depth 1 https://github.com/0xShug0/audio.cpp.git engine
+              git -C engine -c submodule.external/audio.cpp-server-frontends.url=https://github.com/0xShug0/audio.cpp-server-frontends.git submodule update --init --recursive --depth 1
+              git -C engine rev-parse HEAD > output/engine-revision.txt
+              (cd engine && bash scripts/build_linux.sh --deployment-build --backend cpu --model-set custom --models "$family" --target audiocpp_cli)
+              hf download "$repo" "$file" --local-dir weights
+              mv "weights/$file" weights/model.gguf
+              ;;
+          esac
+          if test -f weights/model.gguf; then
+            stat -c '%s' weights/model.gguf > output/weight-bytes.txt
+            sha256sum weights/model.gguf > output/weight-sha256.txt
+          fi
+      - name: Generate matched English listening samples
+        shell: bash
+        run: |
+          set -uo pipefail
+          cat > output/script.txt <<'TEXT'
+          The lights were still on when I got home. For a moment, I thought someone was waiting for me.
+          Wait, seriously? You actually did it? I can't believe it. That's absolutely incredible!
+          Listen carefully. We have one chance to get this right, and I need you to stay calm.
+          TEXT
+          cat > "$RUNNER_TEMP/reverb_bench.py" <<'PY'
+          import json, sys, torch, soundfile as sf
+          from reverb_tts import TTS
+          torch.set_num_threads(4)
+          tts = TTS.from_pretrained()
+          presets = tts.preset_voices()
+          print("Available presets:", presets, flush=True)
+          with open("output/presets.json", "w") as f:
+              json.dump(presets, f, default=str, indent=2)
+          names = list(presets)
+          name = next((n for n in names if isinstance(n, str) and n.startswith("en_") and "standard" in n), None)
+          if name is None:
+              name = next((n for n in names if isinstance(n, str) and n.startswith("en")), None)
+          if name is None:
+              raise RuntimeError("No documented English preset in catalog")
+          print("Selected preset:", name, flush=True)
+          voice = tts.preset_voice(name)
+          audio = tts.generate(sys.argv[1], voice, language="en", seed=123)
+          sf.write(sys.argv[2], audio, tts.sample_rate, subtype="PCM_16")
+          PY
+          rc=0
+          i=0
+          while IFS= read -r line; do
+            i=$((i+1))
+            wav="output/sample-$i.wav"
+            case "$MODEL" in
+              breeze-*) cmd=(engine/build/breeze-cli weights/model.gguf --text "$line" --instruction "An adult English-speaking narrator with a clear, conversational voice." --output "$wav") ;;
+              reverb) cmd=(python "$RUNNER_TEMP/reverb_bench.py" "$line" "$wav") ;;
+              ming-05b-bf16) cmd=(engine/build/linux-cpu-release/bin/audiocpp_cli --family ming3_tts --task vdes --backend cpu --threads 4 --model weights/model.gguf --text "$line" --request-option language=en --request-option "instruct=An adult English-speaking narrator with a clear, conversational voice." --request-option seed=123 --out "$wav") ;;
+              fish-s2-q8) cmd=(engine/build/linux-cpu-release/bin/audiocpp_cli --family fish_audio --task tts --backend cpu --threads 4 --model weights/model.gguf --text "$line" --out "$wav") ;;
+              drama3-small) cmd=(engine/build/linux-cpu-release/bin/audiocpp_cli --family fish_drama3 --task tts --backend cpu --threads 4 --model weights/model.gguf --text "$line" --max-tokens 500 --seed 123 --session-option fish_drama3.context_length=2048 --out "$wav") ;;
+            esac
+            /usr/bin/time -v -o "output/sample-$i.time.txt" timeout 20m "${cmd[@]}" > "output/sample-$i.log" 2>&1
+            status=$?
+            echo "$status" > "output/sample-$i.exit.txt"
+            if test "$status" -ne 0; then rc=1; fi
+            if test -s "$wav"; then
+              ffprobe -v error -show_streams -show_format -of json "$wav" > "output/sample-$i.metadata.json"
+              python - "$wav" <<'PY'
+          import sys, soundfile as sf, numpy as np
+          a,sr=sf.read(sys.argv[1])
+          assert a.size and np.isfinite(a).all() and np.max(np.abs(a)) > 0.0001, "Invalid or silent WAV"
+          print("Sample rate:",sr,"duration:",len(a)/sr,"peak:",float(np.max(np.abs(a))))
+          PY
+              if test "$?" -ne 0; then rc=1; fi
+            else
+              rc=1
+            fi
+          done < output/script.txt
+          exit "$rc"
+      - name: Publish audio and diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-${{ matrix.model }}-${{ github.run_id }}
+          path: output/
+          retention-days: 14

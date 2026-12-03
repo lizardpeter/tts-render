@@ -1,0 +1,8 @@
+weights/
+models-cache/
+output/
+engine/
+*.gguf
+*.wav
+*.swap
+__pycache__/
