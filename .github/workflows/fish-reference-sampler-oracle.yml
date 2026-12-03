@@ -1,0 +1,36 @@
+name: Fish reference sampler differential and RNG portability
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fish-reference-sampler-oracle.yml','scripts/test_fish_reference_oracle.py','scripts/patch_drama3_rng_order.py']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact source and reference oracle
+        run: |
+          git clone --no-checkout https://github.com/nyosegawa/speech.cpp.git engine
+          git -C engine checkout --detach 24e54f47902a662d05799b608d5c817fedd78c34
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/sgl-project/sglang-omni/b1097644c09fd3dbe00c26e46d114dbec87f923d/sglang_omni/models/fishaudio_drama3/reference_sampling.py -o reference_sampling.py
+          python scripts/patch_drama3_split_sampler.py engine
+          python scripts/patch_drama3_pacing.py engine
+          python scripts/patch_drama3_eos_trace.py engine
+          python scripts/patch_drama3_reference_sampler.py engine
+          python scripts/patch_drama3_rng_order.py engine
+          python scripts/test_drama3_reference_sampler.py engine
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install numpy
+      - name: Compare actual C++ and pinned PyTorch distributions
+        run: OMP_NUM_THREADS=1 python scripts/test_fish_reference_oracle.py engine reference_sampling.py output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fish-reference-oracle-diagnostics
+          path: output/
