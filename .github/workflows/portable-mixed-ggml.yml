@@ -1,0 +1,55 @@
+name: Linked portable mixed precision GGML
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/portable-mixed-ggml.yml','scripts/patch_ggml_portable_mixed.py','scripts/test_ggml_portable_mixed.c']
+permissions:
+  contents: read
+jobs:
+  linked:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        opt: [Debug, Release]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact runtime dependency
+        run: |
+          mkdir -p engine
+          git clone --no-checkout https://github.com/nyosegawa/ggml.git engine/ggml
+          git -C engine/ggml checkout --detach 2e0321200c448d94b3528ff69e432125967a8430
+          python scripts/patch_ggml_portable_q8.py engine
+          python scripts/patch_ggml_portable_mixed.py engine
+          cp scripts/test_ggml_portable_mixed.c engine/ggml/creator-math-test.c
+          cat >> engine/ggml/CMakeLists.txt <<'EOF'
+          add_executable(creator-math-test creator-math-test.c)
+          target_link_libraries(creator-math-test PRIVATE ggml ggml-cpu)
+          EOF
+      - name: Build and test actual GGML CPU backend
+        run: |
+          cmake -S engine/ggml -B engine/build -DCMAKE_BUILD_TYPE=${{ matrix.opt }} -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DGGML_NATIVE=OFF -DGGML_BLAS=OFF -DGGML_LLAMAFILE=OFF -DGGML_CPU_REPACK=OFF '-DCMAKE_C_FLAGS=-DCREATOR_PORTABLE_Q8 -fno-fast-math -ffp-contract=off' '-DCMAKE_CXX_FLAGS=-DCREATOR_PORTABLE_MIXED -fno-fast-math -ffp-contract=off'
+          cmake --build engine/build --target creator-math-test -j 4
+          mkdir -p output
+          engine/build/bin/creator-math-test | tee output/results.txt
+          lscpu > output/cpu.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linked-math-${{ matrix.os }}-${{ matrix.opt }}
+          path: output/
+  compare:
+    needs: linked
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linked-math-*
+          path: output
+      - run: |
+          set -euxo pipefail
+          test "$(find output -name results.txt | wc -l)" -eq 4
+          test "$(find output -name results.txt -exec sha256sum {} + | cut -d' ' -f1 | sort -u | wc -l)" -eq 1
+          echo "All four actual GGML backend outputs are identical."

@@ -1,0 +1,7 @@
+# Mixed-precision reference dot products
+
+Follow-up to the portable Q8 work. In the earlier fixed-ISA workflow 47036235619, two distinct Intel hosts (Xeon Platinum 8573C and Xeon 6975P-C) generated identical 264 semantic/residual code frames and identical logged EOS rank/gap traces, and both had 0.57s longest internal quiet time. This does not yet establish PCM file equality or AMD equivalence. The ongoing Q8-only experiment is separate.
+
+Add opt-in CREATOR_PORTABLE_MIXED to the pinned ggml CPU F32, F16, BF16 and mixed F16-F32 dot functions, as well as the unrolled F16 helper. Products and fixed-order accumulations use binary64, with explicit final float32 conversion and contraction/fast-math disabled. No claims of correctly rounded arbitrary sums, complete operator coverage or perceptual pacing improvement.
+
+The new linked test actually builds the pinned patched GGML library and calls the CPU type-trait dot kernels and F16-weight/F32-activation graph dispatch. Tests include cancellation, Q8 positive/cancelling blocks and 1/2/4-thread mixed matmul, with exact expected outputs and identical test output required across x86/ARM Debug/Release. This is materially stronger than standalone arithmetic tests. Softmax, RMSNorm, activations, non-dot reductions and sampler libm functions are still not controlled. Full model rollout of the mixed path is deferred pending linked tests and Q8-only inference results, to avoid confounding the comparison. No production changes.
