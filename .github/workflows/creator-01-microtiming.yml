@@ -34,7 +34,7 @@ jobs:
         with:
           environment-name: aligner
           create-args: >-
-            python=3.11 montreal-forced-aligner=3.3.7 numpy soundfile praatio
+            python=3.11 montreal-forced-aligner=3.3.7 numpy pysoundfile praatio
           init-shell: bash
           cache-environment: true
       - name: Align verified words and phones
