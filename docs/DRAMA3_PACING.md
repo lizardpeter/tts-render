@@ -1,0 +1,9 @@
+# Drama 3 runtime pacing investigation
+
+The prior Q8 MW3 run produced durations of 14.26, 14.40, 37.15 and 50.34 seconds; the last hit the per-chunk limit. Natural termination is not transcript verification.
+
+Pinned speech.cpp has automatic ~300-byte UTF-8 text chunking. The entire voice description is included in the text being split, not just the spoken script. Each text chunk resets codec state and conditions the next chunk on previous generated speech. This could introduce pauses or propagate a defective take. The existing codec streaming implementation already has upstream whole-vs-window reference tests; that does not establish correctness on our particular recordings.
+
+This experiment changes only text chunking for short, single-speaker prompts. It retains the existing context validation, Q8 file, exact voice directions, seeds 123 and 124, sampling settings, memory mapping and mastering. Stock and single-chunk runs emit chunk boundaries, codec window frame counts and exact output sample counts. Waveform analysis reports quiet runs in both raw and mastered recordings, marking overlaps with text-chunk boundaries. Energy thresholds are heuristics; they cannot distinguish breaths, whispers, silence or missing speech. No destructive audio processing is applied.
+
+Acceptance: compare stock/single duration, waveform gaps, natural completion, raw/mastered differences, and actual spoken transcript. Sample count equality is necessary but not sufficient to establish correct waveform assembly. Do not promote the single-chunk mode as default until real-audio results support it. If pauses persist within a single chunk, test sampling and concise/reference voice prompts and same-code whole-vs-streamed codec decode. Separate ASR and listening are still required to detect repeated or omitted speech.
