@@ -28,7 +28,7 @@ for line in log.splitlines():
 def inspect(path):
     x,sr = sf.read(path,always_2d=True)
     n=len(x)
-    hop=max(1,round(sr*.02))
+    hop=max(1,round(sr*.01))
     count=n//hop
     if not count: raise ValueError("empty audio")
     rms=np.sqrt(np.mean(x[:count*hop].reshape(count,hop,-1)**2,axis=(1,2)))
@@ -39,11 +39,16 @@ def inspect(path):
     mask=db<=threshold
     edges=np.flatnonzero(np.diff(np.r_[False,mask,False].astype(int)))
     gaps=[]
+    short_gaps=[]
     for a,b in zip(edges[::2],edges[1::2]):
-        if (b-a)*hop/sr < .25: continue
+        if (b-a)*hop/sr < .08: continue
         kind="leading" if a==0 else "trailing" if b==count else "internal"
-        gaps.append(dict(start_seconds=a*hop/sr,end_seconds=b*hop/sr,seconds=(b-a)*hop/sr,kind=kind))
-    return dict(sample_rate=sr,samples=n,seconds=n/sr,quiet_threshold_dbfs=threshold,gaps=gaps,
+        entry=dict(start_seconds=a*hop/sr,end_seconds=b*hop/sr,seconds=(b-a)*hop/sr,kind=kind)
+        if entry['seconds'] < .25:
+            short_gaps.append(entry)
+        else:
+            gaps.append(entry)
+    return dict(sample_rate=sr,samples=n,seconds=n/sr,quiet_threshold_dbfs=threshold,gaps=gaps,short_quiet_intervals=short_gaps,short_internal_count=sum(g['kind']=='internal' for g in short_gaps),
                 longest_internal_quiet_seconds=max((g["seconds"] for g in gaps if g["kind"]=="internal"),default=0.))
 
 audio={"raw":inspect(root/"raw/mw3.wav")}
@@ -56,7 +61,7 @@ for chunk in chunks:
             gap.setdefault("near_text_chunk_boundaries",[]).append(chunk["index"])
 total=sum(w["samples"] for w in windows)
 matches=bool(windows) and total==audio["raw"]["samples"] and all(w["samples"]==w["expected"] for w in windows)
-result=dict(chunks=chunks,windows=windows,termination="forced_limit" if "reached --max-seconds" in log else "natural" if chunks and all(c.get("ended") and not c.get("stopped") for c in chunks) else "unverified",sample_count_matches=matches,emitted_samples=total,audio=audio,warning="Energy gaps are candidates for review, not proof of silence or transcript accuracy. No pauses removed.")
+result=dict(chunks=chunks,windows=windows,termination="forced_limit" if "reached --max-seconds" in log else "natural" if chunks and all(c.get("ended") and not c.get("stopped") for c in chunks) else "unverified",sample_count_matches=matches,emitted_samples=total,audio=audio,warning="10 ms energy gaps are candidates for review; short quiet intervals may be normal consonant closures or breaths, not necessarily defects. No pauses removed.")
 (diag/"pacing.json").write_text(json.dumps(result,indent=2))
 print(json.dumps(result,indent=2))
 if not matches: raise SystemExit("Runtime sample accounting mismatch")
