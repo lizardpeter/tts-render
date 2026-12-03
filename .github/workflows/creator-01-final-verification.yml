@@ -1,0 +1,43 @@
+name: Creator-01 independent final verification
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Generation run ID
+        required: true
+        type: string
+  workflow_run:
+    workflows: ["Creator-01 reference-conditioned pacing tests", "Creator-01 precision and cross-script prosody tests"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id || inputs.run_id }}
+          pattern: creator-01-conditioned-*
+          path: collection
+      - run: pip install faster-whisper==1.2.1 scipy soundfile numpy
+      - name: Independently verify each recording
+        run: python scripts/verify_narration_transcripts.py collection
+      - name: Report all results, including rejected takes
+        if: always()
+        run: |
+          mkdir -p collection
+          if [[ -f collection/verification.json ]]; then
+            cat collection/verification.json >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No ASR verification report; inspect generation and verification logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: creator-01-final-verification-${{ github.event.workflow_run.id || inputs.run_id }}
+          path: collection/
+          retention-days: 14
