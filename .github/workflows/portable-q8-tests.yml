@@ -1,0 +1,17 @@
+name: Portable Q8 math regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/portable_q8_math.h', 'scripts/test_portable_q8_math.py', 'scripts/patch_ggml_portable_q8.py', '.github/workflows/portable-q8-tests.yml']
+permissions:
+  contents: read
+jobs:
+  arithmetic:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python scripts/test_portable_q8_math.py
