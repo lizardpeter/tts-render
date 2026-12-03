@@ -1,0 +1,41 @@
+name: Drama 3 hidden quiet waveform audit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tts-drama3-hidden-quiet.yml', 'scripts/audit_hidden_quiet.py', 'scripts/test_hidden_quiet.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest discover -s scripts -p test_hidden_quiet.py
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47055654042'
+          name: creator-extended-24-voice-auditions
+          path: collection
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47145883092'
+          name: creator-extended-phoneme-timing
+          path: timing
+      - run: pip install numpy soundfile
+      - name: Identify waveform quiet runs even inside aligned word spans
+        run: |
+          set -euo pipefail
+          report=$(find timing -name microtiming.json -type f)
+          test -f "$report"
+          python scripts/audit_hidden_quiet.py collection "$report" output
+          cat output/hidden-quiet.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: casting-hidden-quiet-report
+          path: output/
+          retention-days: 30
