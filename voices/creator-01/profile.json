@@ -1,0 +1,47 @@
+{
+  "id": "creator-01",
+  "display_name": "Medium-Deep Creator",
+  "user_preference": "approved voice identity; pacing not approved",
+  "source_run": 47012771285,
+  "source_artifact": 15677561203,
+  "source_take": "medium-deep-creator-stock",
+  "seed": 124,
+  "voice_direction": "adult American male, medium-low voice, youthful natural gaming creator, moderately upbeat, entertaining, clear speech, brisk conversational pacing",
+  "model": {
+    "repo": "sakasegawa/drama-3-GGUF",
+    "revision": "9a01354d04ab6eb521bc9cdfc56ab6824c474af2",
+    "file": "Drama-35B-A3B-v3-Q8_0.gguf",
+    "sha256": "db0b1f195b4e49183ef5aa84de8af78bb8f873bcdab73ef60931598bc7b95da8"
+  },
+  "runtime": {
+    "revision": "24e54f47902a662d05799b608d5c817fedd78c34",
+    "chunk_mode": "stock",
+    "max_seconds_per_chunk": 40,
+    "device": "cpu",
+    "threads": 4
+  },
+  "audio": {
+    "raw": {
+      "file": "original-raw.wav",
+      "sha256": "bb6a6cb92ac3bdf0aa529b9f0c84ff49e22fbad58f12b5873124d476237941c9",
+      "sample_rate": 44100,
+      "samples": 2220032
+    },
+    "mastered": {
+      "file": "original-mastered.wav",
+      "sha256": "c79fd0388cbd02d22934832b359427a8f8f83b10c1e216ee9999d62e17c39280",
+      "sample_rate": 48000,
+      "samples": 2416362
+    }
+  },
+  "known_defects": {
+    "termination": "forced_limit",
+    "duration_seconds": 50.340861678004536,
+    "second_chunk_start_seconds": 10.356099773242631,
+    "longest_internal_quiet_seconds": 0.92,
+    "trailing_low_energy_start_seconds": 11.24,
+    "trailing_low_energy_seconds": 39.1,
+    "user_feedback": "Strange slight pauses between random words; uneven cadence."
+  },
+  "reference_status": "candidate only; verify exact spoken transcript and select clean excerpt before encoding"
+}

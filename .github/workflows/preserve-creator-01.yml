@@ -1,0 +1,49 @@
+name: Preserve preferred creator-01 voice
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/preserve-creator-01.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  preserve:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47012771285'
+          name: drama3-pacing-medium-deep-creator-stock-47012771285
+          path: source
+      - name: Verify against the user-uploaded original and preserve exact audio
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          import hashlib, json, pathlib, shutil
+          p=pathlib.Path('voices/creator-01')
+          meta=json.loads((p/'profile.json').read_text())
+          for kind in ('raw','mastered'):
+              src=pathlib.Path('source')/kind/'mw3.wav'
+              record=meta['audio'][kind]
+              assert hashlib.sha256(src.read_bytes()).hexdigest()==record['sha256'], f'{kind}: not the approved uploaded audio'
+              shutil.copyfile(src,p/record['file'])
+          shutil.copyfile('source/diagnostics/pacing.json',p/'original-pacing.json')
+          shutil.copyfile('source/scripts.txt',p/'intended-script.txt')
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- voices/creator-01
+          if ! git diff --cached --quiet; then
+            git commit -m "Preserve hash-verified user-approved creator-01 original recordings"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+      - name: Publish verified backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: creator-01-preserved
+          path: voices/creator-01/
+          retention-days: 14
